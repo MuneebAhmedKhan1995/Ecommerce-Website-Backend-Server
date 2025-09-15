@@ -5,7 +5,8 @@ const Catagories=mydb.collection("catagories")
 
 export const add = async(req,res)=>{
     const catagory={
-        productName:req.body.productName,
+        name:req.body.name,
+        imageUrl:req.body.imageUrl,
         createdAt: Date.now()
     }
 
@@ -29,9 +30,9 @@ export const get = async(req,res)=>{
     }
 }
 
-export const upadated =async(req,res)=>{
+export const remove =async(req,res)=>{
     const catagoriesId=new ObjectId(req.params.id)
-    const deleteCatagory=await Products.deleteOne({_id:catagoriesId})
+    const deleteCatagory=await Catagories.deleteOne({_id:catagoriesId})
     if(deleteCatagory){
         return res.send("Catagory Deleted Successfully!")
     }
@@ -40,12 +41,14 @@ export const upadated =async(req,res)=>{
     }
 }
 
-export const remove = async(req,res)=>{
-    const resultUpadted=await Catagories.updateOne({_id: new ObjectId(req.params.id)},{$set:{productName:req.body.productName}},{})
+export const upadated = async(req,res)=>{
+    const resultUpadted=await Catagories.updateOne({_id: new ObjectId(req.params.id)},{$set:{name:req.body.name,image:req.body.imageUrl}},{})
     if(resultUpadted){
     return res.send("Catagories updated successfully")
   }else{
     return res.send("something went wrong")
   }
 }
+
+export default Catagories
 

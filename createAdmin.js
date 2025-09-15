@@ -27,10 +27,6 @@ async function createAdmin() {
                 otp: null,
                 otpExpires: null
             });
-            
-            console.log('✅ Admin user created successfully!');
-            console.log('📧 Email: admin2025@gmail.com');
-            console.log('🔑 Password: admin123');
         } else {
             console.log('ℹ️ Admin user already exists');
         }

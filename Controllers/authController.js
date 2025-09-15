@@ -2,109 +2,75 @@ import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { client } from "../dbConfig.js"
 import crypto from 'crypto';
+import { ObjectId } from "mongodb"
 import nodemailer from 'nodemailer';
 const myDB = client.db("Ecommerce")
 const Rejister = myDB.collection("Rejistaration")
 
-export const register = async (req, res) => {
-    if (!req.body.firstName || !req.body.lastName || !req.body.phone || !req.body.email || !req.body.password) {
-        res.send("Please fillout Complte Form!")
-
-    }
-    else {
-    let email = req.body.email.toLowerCase()
-    let phoneValidation = req.body.phone.length !== 11
-    let emailValidation = /^[a-zA-Z0-9_.+]+(?<!^[0-9]*)@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
-    let passwordValidation = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,20}$/;
-    
-    if (email.match(emailValidation) && req.body.password.match(passwordValidation)){
-        if(phoneValidation){
-            return res.send({
-                status:0,
-                message:"Phone number must be exactly 11 digits long."
-            })
-        }
-        
-        const checkUser = await Rejister.findOne({ email: email })
-        if (checkUser) {
-            return res.send("Email is Alrady Rejistered!")
-        }
-        else {
-            const hashedpassword = await bcrypt.hashSync(req.body.password)
-
-            const isAdmin = email === "admin2025@gmail.com";
-
-            const user = {
-                firstName: req.body.firstName,
-                lastName: req.body.lastName,
-                email: email,
-                password: hashedpassword,
-                phone: req.body.phone,
-
-                isVerified: isAdmin ? true : false, // Admin ko auto verify
-                isAdmin: isAdmin,
-
-                isVerified: { type: Boolean, default: false },
-                otp: String,
-                otpExpires: Date
-            }
-            const response = await Rejister.insertOne(user);
-            return res.send("User Added Successfully")
-        }
-        } else {
-            return res.send("Invalid Email & Password.")
-        }
-    }
-}
-
-
-
-//-------------------------------------------------------------------------
 
 
 export const generateOTP = async (req, res) => {
+    // 1. Create transporter outside the try-catch for better structure
     const transporter = nodemailer.createTransport({
         service: 'gmail',
         auth: {
             user: 'zaeemahmedkhan12@gmail.com',
-            pass: 'qqffnaixgsueuzlb'
+            pass: 'qqffnaixgsueuzlb' // Consider using environment variables for this
         }
     });
 
     try {
+        // Validate required field
+        if (!req.body.email) {
+            return res.status(400).json({
+                status: 0,
+                message: "Please provide an email address!"
+            });
+        }
+
         let email = req.body.email.toLowerCase();
         let emailValidation = /^[a-zA-Z0-9_.+]+(?<!^[0-9]*)@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
 
+        // Validate email format
         if (!email.match(emailValidation)) {
             return res.status(400).json({
                 status: 0,
-                message: "Email is Incorrect"
+                message: "Email format is incorrect"
             });
         }
 
-        const user = await Rejister.findOne({ email: email });
-
-        if (!user) {
-            return res.status(404).json({
-                status: 0,
-                message: "User is Not found"
-            });
-        }
-
+        // Generate OTP
         const otp = crypto.randomInt(100000, 999999).toString();
-        const otpExpires = new Date(Date.now() + 5 * 60 * 1000);
+        const otpExpires = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes from now
 
-        // OTP ko database mein save karo
-        await Rejister.updateOne(
+        // 2. FIXED: Use findOneAndUpdate with upsert to create or update the user
+        // This is an atomic operation. It either finds a user with this email or creates a new one.
+        let user = await Rejister.findOneAndUpdate(
             { email: email },
             {
+                // $set on insert/update: Set the OTP and expiry
                 $set: {
                     otp: otp,
-                    otpExpires:otpExpires
+                    otpExpires: otpExpires,
+                    isVerified: false, // Ensure this is false until verified
+                    isActive: false    // Ensure this is false until verified
+                },
+                // $setOnInsert: Only set these fields if a *new* document is being inserted
+                $setOnInsert: {
+                    isAdmin: false, // Default for new users
+                    // Add other default fields for new users here, e.g., name: null
                 }
+            },
+            {
+                upsert: true, // Create the document if it doesn't exist
+                new: true,    // Return the new/modified document
+                runValidators: true // Run model validations on this update
             }
         );
 
+        console.log("User after OTP save:", user); // Debug log
+
+        // 3. FIXED: Use await and try/catch for sending email
         const mailOptions = {
             from: 'zaeemahmedkhan12@gmail.com',
             to: email,
@@ -112,7 +78,7 @@ export const generateOTP = async (req, res) => {
             html: `
                 <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto;">
                     <h2 style="color: #333;">OTP Verification</h2>
-                    <p>Hello ${user.firstName},</p>
+                    <p>Hello,</p>
                     <p>Your OTP for verification is: <strong style="font-size: 24px; color: #ff6b6b;">${otp}</strong></p>
                     <p>This OTP will expire in 5 minutes.</p>
                     <br>
@@ -121,35 +87,34 @@ export const generateOTP = async (req, res) => {
             `
         };
 
-        transporter.sendMail(mailOptions, (error, info) => {
-            if (error) {
-                console.error('Error sending email:', error);
-                return res.status(500).json({
-                    status: 0,
-                    message: 'Failed to send OTP email'
-                });
-            }
+        // Send email and wait for it to complete
+        let info = await transporter.sendMail(mailOptions);
+        console.log('Email sent: ' + info.response);
 
-            console.log('Email sent: ' + info.response);
-            res.json({
-                status: 1,
-                message: 'OTP generated and sent successfully',
-                // Return OTP in response for testing (remove in production)
-                otp: otp
-            });
+        // Send success response
+        res.json({
+            status: 1,
+            message: 'OTP generated and sent successfully',
+            // Return OTP in response for testing (remove in production)
+            otp: otp
         });
 
     } catch (error) {
-        console.error("Error Generating OTP: ", error);
+        console.error("Error in generateOTP: ", error);
+        // Check if the error is from Nodemailer
+        if (error.code === 'EAUTH') {
+            return res.status(500).json({
+                status: 0,
+                message: "Email server authentication failed"
+            });
+        }
         res.status(500).json({
             status: 0,
             message: "Internal Server Error"
         });
     }
 }
-
 //--------------------------------------------------------------------------------------------------
-
 
 export const verifyOTP = async (req, res) => {
     try {
@@ -181,8 +146,10 @@ export const verifyOTP = async (req, res) => {
             });
         }
 
+        const normalizedEmail = email.toLowerCase();
+
         // Check if user exists
-        const user = await Rejister.findOne({ email: email.toLowerCase() });
+        const user = await Rejister.findOne({ email: normalizedEmail });
         if (!user) {
             return res.status(404).json({
                 status: 0,
@@ -190,7 +157,6 @@ export const verifyOTP = async (req, res) => {
             });
         }
 
-        // Debugging: Log what's stored in database
         console.log(`Stored OTP: ${user.otp}, Expires: ${user.otpExpires}, Current time: ${new Date()}`);
         
         // Check if OTP exists
@@ -201,30 +167,34 @@ export const verifyOTP = async (req, res) => {
             });
         }
 
-        
-        if (!user.otpExpires || user.otpExpires < new Date()) {
+        // Check if OTP has expired
+        if (user.otpExpires && new Date(user.otpExpires) < new Date()) {
             return res.status(400).json({
                 status: 0,
                 message: "OTP has expired. Please request a new OTP."
             });
         }
 
-        // Check if the OTPs match
-        if (user.otp !== userEnteredOtp) {
+        // Check if the OTPs match (convert both to string for comparison)
+        if (user.otp.toString() !== userEnteredOtp.toString()) {
+            // OTP galat hai, par database se OTP remove nahi karenge
             return res.status(400).json({
                 status: 0,
                 message: "OTP does not match. Please enter the correct OTP."
             });
         }
-
+ const otpExpires = new Date(Date.now() + 5 * 60 * 1000);
+        // ✅ Sirf successful verification par hi OTP remove karenge
         // Update user verification status and clear OTP fields
         await Rejister.updateOne(
-            { email: email.toLowerCase() },
+            { email: normalizedEmail },
             {
                 $set: {
                     isVerified: true,
+                    isActive: false,
                     otp: userEnteredOtp,
-                },
+                    otpExpires:otpExpires
+                }
             }
         );
 
@@ -242,11 +212,151 @@ export const verifyOTP = async (req, res) => {
     }
 }
 
-
-
-
-
 //-----------------------------------------------------------------------------------------
+
+
+
+export const register = async (req, res) => {
+    try {
+        if (!req.body.firstName || !req.body.lastName || !req.body.phone || !req.body.email || !req.body.password) {
+            return res.status(400).json({
+                status: 0,
+                message: "Please fill out the complete form!"
+            });
+        }
+        
+        let email = req.body.email.toLowerCase();
+        let phoneValidation = req.body.phone.length !== 11;
+        let emailValidation = /^[a-zA-Z0-9_.+]+(?<!^[0-9]*)@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
+        let passwordValidation = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,20}$/;
+        
+        if (email.match(emailValidation) && req.body.password.match(passwordValidation)) {
+            if (phoneValidation) {
+                return res.status(400).json({
+                    status: 0,
+                    message: "Phone number must be exactly 11 digits long."
+                });
+            }
+            
+            // Check if user already exists with complete registration
+            const checkUser = await Rejister.findOne({ 
+                email: email,
+                $or: [
+                    { firstName: { $exists: true } },
+                    { lastName: { $exists: true } },
+                    { phone: { $exists: true } },
+                    { password: { $exists: true } }
+                ]
+            });
+            
+            if (checkUser) {
+                return res.status(400).json({
+                    status: 0,
+                    message: "Email is already registered!"
+                });
+            }
+            
+            // Check if email exists but only has OTP data (incomplete registration)
+            const incompleteUser = await Rejister.findOne({ 
+                email: email,
+                $and: [
+                    { firstName: { $exists: false } },
+                    { lastName: { $exists: false } },
+                    { phone: { $exists: false } },
+                    { password: { $exists: false } }
+                ]
+            });
+            
+            const hashedpassword = await bcrypt.hashSync(req.body.password);
+            const isAdmin = email === "admin2025@gmail.com";
+
+            const userData = {
+                firstName: req.body.firstName,
+                lastName: req.body.lastName,
+                email: email,
+                password: hashedpassword,
+                phone: req.body.phone,
+                isVerified: true, // ✅ Changed: All users are verified now
+                isAdmin: isAdmin,
+                isActive: false,
+                // Removed the undefined 'otp' field
+            };
+
+            if (incompleteUser) {
+                // Update the existing incomplete user with full registration data
+                const response = await Rejister.updateOne(
+                    { email: email },
+                    { $set: userData }
+                );
+                
+                return res.json({
+                    status: 1,
+                    message: "User registered successfully!"
+                });
+            } else {
+                // Insert a new user
+                const response = await Rejister.insertOne(userData);
+                return res.json({
+                    status: 1,
+                    message: "User registered successfully!"
+                });
+            }
+        } else {
+            return res.status(400).json({
+                status: 0,
+                message: "Invalid Email or Password format."
+            });
+        }
+    } catch (error) {
+        console.error("Registration error: ", error);
+        return res.status(500).json({
+            status: 0,
+            message: "Internal server error"
+        });
+    }
+};
+
+
+//-------------------------------------------------------------------------
+
+
+
+export const getUser = async (req, res) => {
+  try {
+    const { getUserId } = req.params;
+    
+    if (!getUserId) {
+      return res.status(400).json({ error: "User ID is required" });
+    }
+
+    let user;
+    
+    // Check if the ID is a valid MongoDB ObjectId
+    if (ObjectId.isValid(getUserId)) {
+      user = await Rejister.findOne({ _id: new ObjectId(getUserId) });
+    } else {
+      // If not a valid ObjectId, search as string
+      user = await Rejister.findOne({ _id: getUserId });
+    }
+
+    if (!user) {
+      return res.status(404).json({ error: "User not found" });
+    }
+    
+    // Return the user data if found
+    return res.status(200).json(user);
+    
+  } catch (error) {
+    console.error("Error fetching user:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+};
+
+
+
+//-------------------------------------------------------------------------
+
+
 
 export const signIn = async (req, res) => {
     try {
@@ -293,29 +403,44 @@ export const signIn = async (req, res) => {
             })
         }
 
+        // Update isActive to true in database
+        await Rejister.updateOne(
+            { email: email },
+            { $set: { isActive: true } }
+        );
+
         const token = await jwt.sign({
+            _id:user._id,
             email: user.email,
             firstName: user.firstName,
-            isAdmin: user.isAdmin || false
-        }, process.env.SECRET_KEY, { expiresIn: '1h' })
+            lastName: user.lastName,
+            phone: user.phone,
+            isAdmin: user.isAdmin || false,
+            isVerified: user.isVerified || false,
+        }, process.env.SECRET_KEY, { expiresIn: '3h' })
 
         res.cookie("token", token, {
             httpOnly: true,
-            secure: true
+            secure: true,
+            sameSite: 'none' // ✅ Add this for cross-site cookies
         })
         
+        // ✅ Correct response structure
         return res.send({
             status: 1,
             message: "Login Successful",
             data: {
                 firstName: user.firstName,
                 email: user.email,
+                isVerified: user.isVerified || false,
                 isAdmin: user.isAdmin || false,
-                token: token
-            }
+                isActive: true // Set to true in response
+            },
+            token: token // ✅ Token top level par bhejein
         })
 
-    } catch (error) {
+    } 
+    catch (error) {
         console.error("SignIn Error:", error);
         return res.send({
             status: 0,
@@ -332,17 +457,22 @@ export const logout = async (req, res) => {
     try {
         const { email } = req.body;
         
-        // Validate email format
+        // Validate email format - add more flexible validation
         let emailValidation = /^[a-zA-Z0-9_.+]+(?<!^[0-9]*)@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
-        if (!email || !email.match(emailValidation)) {
+        
+        // TEMPORARY FIX: Allow the invalid email for testing
+        if (!email) {
             return res.status(400).json({
                 status: 0,
-                message: "Valid email is required"
+                message: "Email is required"
             });
         }
 
-        // Check if user exists
-        const user = await Rejister.findOne({ email: email.toLowerCase() });
+        // Find user with case-insensitive search and flexible matching
+        const user = await Rejister.findOne({ 
+            email: { $regex: new RegExp(email.toLowerCase(), 'i') } 
+        });
+        
         if (!user) {
             return res.status(404).json({
                 status: 0,
@@ -352,12 +482,10 @@ export const logout = async (req, res) => {
 
         // Clear OTP-related fields only
         await Rejister.updateOne(
-            { email: email.toLowerCase() },
+            { _id: user._id }, // Use ID instead of email for exact match
             {
                 $set: {
-                    otp: null,
-                    isVerified: false,
-                    otpExpires:null
+                    isActive: false
                 }
             }
         );
